@@ -160,13 +160,13 @@ pub fn library(
         for entry in parsed.entries {
             if entries.contains_key(&entry.key) {
                 if duplicate.insert(entry.key.clone()) {
-                    diagnostics.push(entry_diagnostic(
+                    diagnostics.push(warning(entry_diagnostic(
                         &entry,
                         format!(
                             "duplicate bibliography key `{}`; earlier entry kept",
                             entry.key
                         ),
-                    ));
+                    )));
                 }
             } else {
                 entries.insert(entry.key.clone(), entry);
@@ -294,12 +294,12 @@ fn parse_file(path: &str, source: &str) -> ParsedFile {
         } else if macros.len().saturating_add(block.text.len()) <= MAX_MACRO_BYTES {
             macros.push_str(&block.text);
         } else if !macro_limit {
-            diagnostics.push(block_diagnostic(
+            diagnostics.push(warning(block_diagnostic(
                 path,
                 source,
                 block,
                 "bibliography macro definitions exceed the 1 MiB limit; remaining macros ignored",
-            ));
+            )));
             macro_limit = true;
         }
     }
@@ -557,10 +557,10 @@ fn inspect_crossref(
     if stack.len() >= MAX_CROSSREF_DEPTH {
         if seen.insert(format!("depth:{key}")) {
             if let Some(entry) = all.get(key) {
-                out.push(entry_diagnostic(
+                out.push(warning(entry_diagnostic(
                     entry,
                     format!("crossref chain exceeds {MAX_CROSSREF_DEPTH} entries"),
-                ));
+                )));
             }
         }
         return;
@@ -569,10 +569,10 @@ fn inspect_crossref(
         let cycle = stack[i..].join(" -> ") + " -> " + key;
         if seen.insert(format!("cycle:{cycle}")) {
             if let Some(e) = all.get(key) {
-                out.push(entry_diagnostic(
+                out.push(warning(entry_diagnostic(
                     e,
                     format!("crossref cycle detected: {cycle}"),
-                ));
+                )));
             }
         }
         return;
@@ -583,10 +583,10 @@ fn inspect_crossref(
     };
     if !all.contains_key(parent) {
         if seen.insert(format!("missing:{key}:{parent}")) {
-            out.push(entry_diagnostic(
+            out.push(warning(entry_diagnostic(
                 e,
                 format!("crossref parent `{parent}` is not in the bibliography"),
-            ));
+            )));
         }
         return;
     }
@@ -914,6 +914,13 @@ fn file_diagnostic(path: &str, message: &str) -> Diagnostic {
     d.end_column = 1;
     d
 }
+/// A problem the parser recovered from: the earlier duplicate is kept, the
+/// remaining macros are skipped, a crossref is left uninherited. Every entry
+/// still loads, so the host reports these as warnings rather than errors.
+fn warning(mut d: Diagnostic) -> Diagnostic {
+    d.severity = Severity::Warning;
+    d
+}
 fn entry_diagnostic(entry: &Entry, message: String) -> Diagnostic {
     let mut d = file_diagnostic(&entry.path, &message);
     d.line = entry.line;
@@ -1052,8 +1059,14 @@ mod tests {
     fn duplicate_and_crossref_diagnostics() {
         let b = "@book{a,crossref={missing}}\n@book{one,crossref={two}}\n@book{two,crossref={one}}";
         let r = library("main.md", "markdown", "# P", &tree(&[("refs.bib", b)]));
-        assert!(r.diagnostics.iter().any(|d| d.message.contains("parent")));
-        assert!(r.diagnostics.iter().any(|d| d.message.contains("cycle")));
+        assert!(r
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("parent") && d.severity == Severity::Warning));
+        assert!(r
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("cycle") && d.severity == Severity::Warning));
     }
     #[test]
     fn duplicate_keys_keep_earlier_path() {
@@ -1070,7 +1083,7 @@ mod tests {
         assert!(r
             .diagnostics
             .iter()
-            .any(|d| d.message.contains("duplicate")));
+            .any(|d| d.message.contains("duplicate") && d.severity == Severity::Warning));
     }
     #[test]
     fn crossref_inherits_parent_summary_fields() {

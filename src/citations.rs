@@ -272,7 +272,7 @@ fn find_matches(text: &str) -> Vec<CitationMatch> {
         let (open, delimiter) = opening_delimiter(text, at);
         let bracket = open
             .filter(|open| text[open + 1..at].find(delimiter).is_none())
-            .and_then(|open| text[at..].find(delimiter).map(|close| (open, close)));
+            .zip(text[at..].find(delimiter));
         let (start, end, inner, bracketed) = if let Some((open, close)) = bracket {
             (open, at + close + 1, &text[open + 1..at + close], true)
         } else {
