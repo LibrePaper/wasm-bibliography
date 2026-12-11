@@ -72,6 +72,15 @@ pub fn compile_prepared(
     if let Some(warning) = warning {
         diagnostics.push(warning);
     }
+    // Quarto links citations to their entries in HTML by default; Pandoc does not.
+    let link = match front_matter_value(source, "link-citations")
+        .map(|value| value.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("true" | "yes") => true,
+        Some("false" | "no") => false,
+        _ => main.ends_with(".qmd"),
+    };
     let arena = Arena::new();
     let root = parse_document(&arena, source, &options());
     let occurrences: Vec<_> = root
@@ -168,6 +177,7 @@ pub fn compile_prepared(
                 index.and_then(|i| rendered.citations.get(i)),
                 &unknown,
                 hay,
+                link,
             ));
             cursor = matched.end;
         }
@@ -424,6 +434,7 @@ fn replace_match(
     rendered: Option<&hayagriva::RenderedCitation>,
     unknown: &[String],
     hay: &hayagriva::Library,
+    link: bool,
 ) -> String {
     let Some(rendered) = rendered else {
         return page::escape(original);
@@ -435,22 +446,31 @@ fn replace_match(
         .filter(|part| hay.get(&part.key).is_some())
         .collect();
     if !matched.bracketed || known.is_empty() {
-        safe_children(&rendered.citation, &mut html);
+        match known.as_slice() {
+            [only] if link => push_entry_link(&only.key, &mut html, |html| {
+                safe_children(&rendered.citation, html, false);
+            }),
+            _ => safe_children(&rendered.citation, &mut html, true),
+        }
     } else {
         for child in &rendered.citation.0 {
             if let Some(index) = entry_index_of(child).filter(|index| *index < known.len()) {
                 let part = known[index];
                 html.push_str(&page::escape(&part.prefix));
+                let mut content = child.clone();
                 if part.purpose == Some(CitePurpose::Year) {
-                    let mut content = child.clone();
                     suppress_author(&mut content);
-                    safe_child(&content, &mut html);
+                }
+                if link {
+                    push_entry_link(&part.key, &mut html, |html| {
+                        safe_child(&content, html, false);
+                    });
                 } else {
-                    safe_child(child, &mut html);
+                    safe_child(&content, &mut html, true);
                 }
                 html.push_str(&page::escape(&part.suffix));
             } else {
-                safe_child(child, &mut html);
+                safe_child(child, &mut html, true);
             }
         }
     }
@@ -460,7 +480,23 @@ fn replace_match(
             html.push_str(&page::escape(key));
         }
     }
-    format!("<span class=\"citation\">{html}</span>")
+    let cites: Vec<&str> = known.iter().map(|part| part.key.as_str()).collect();
+    let cites = if cites.is_empty() {
+        String::new()
+    } else {
+        format!(" data-cites=\"{}\"", page::escape(&cites.join(" ")))
+    };
+    format!("<span class=\"citation\"{cites}>{html}</span>")
+}
+
+// Wraps rendered citation content in an anchor to its bibliography entry. Links
+// inside the anchor keep only their text, since nested anchors are invalid HTML.
+fn push_entry_link(key: &str, html: &mut String, content: impl FnOnce(&mut String)) {
+    html.push_str("<a href=\"#ref-");
+    html.push_str(&page::escape(key));
+    html.push_str("\" role=\"doc-biblioref\">");
+    content(html);
+    html.push_str("</a>");
 }
 
 // Keep the style's date, locator and wrapper while suppressing its names.
@@ -596,23 +632,25 @@ fn reference_section(
         html.push_str(&page::escape(&item.key));
         html.push_str("\">");
         if let Some(first) = &item.first_field {
-            safe_child(first, &mut html);
+            safe_child(first, &mut html, true);
             html.push(' ');
         }
-        safe_children(&item.content, &mut html);
+        safe_children(&item.content, &mut html, true);
         html.push_str("</div>");
     }
     html.push_str("</section>");
     html
 }
 
-fn safe_children(children: &hayagriva::ElemChildren, html: &mut String) {
+// `allow_links` is false inside an anchor the renderer adds, so links there
+// keep their text only.
+fn safe_children(children: &hayagriva::ElemChildren, html: &mut String, allow_links: bool) {
     for child in &children.0 {
-        safe_child(child, html);
+        safe_child(child, html, allow_links);
     }
 }
 
-fn safe_child(child: &hayagriva::ElemChild, html: &mut String) {
+fn safe_child(child: &hayagriva::ElemChild, html: &mut String, allow_links: bool) {
     match child {
         hayagriva::ElemChild::Text(text) => {
             let formatting = text.formatting;
@@ -630,15 +668,16 @@ fn safe_child(child: &hayagriva::ElemChild, html: &mut String) {
                 html.push_str("</i>");
             }
         }
-        hayagriva::ElemChild::Elem(element) => safe_children(&element.children, html),
+        hayagriva::ElemChild::Elem(element) => safe_children(&element.children, html, allow_links),
         hayagriva::ElemChild::Link { text, url } => {
-            if url.starts_with("http://") || url.starts_with("https://") {
+            let linked = allow_links && (url.starts_with("http://") || url.starts_with("https://"));
+            if linked {
                 html.push_str("<a href=\"");
                 html.push_str(&page::escape(url));
                 html.push_str("\">");
             }
-            safe_child(&hayagriva::ElemChild::Text(text.clone()), html);
-            if url.starts_with("http://") || url.starts_with("https://") {
+            safe_child(&hayagriva::ElemChild::Text(text.clone()), html, allow_links);
+            if linked {
                 html.push_str("</a>");
             }
         }
@@ -737,6 +776,10 @@ mod tests {
     use super::*;
 
     fn render(source: &str) -> Compiled {
+        render_as("paper/main.md", source)
+    }
+
+    fn render_as(main: &str, source: &str) -> Compiled {
         let mut texts = BTreeMap::new();
         texts.insert(
             "paper/refs.bib".into(),
@@ -766,13 +809,52 @@ mod tests {
 }"#
             .into(),
         );
-        compile(
-            "paper/main.md",
-            source,
-            "Paper",
-            &texts,
-            &crate::markdown::no_assets,
-        )
+        compile(main, source, "Paper", &texts, &crate::markdown::no_assets)
+    }
+
+    #[test]
+    fn citations_are_tagged_with_their_keys_and_not_linked_by_default() {
+        let result = render("---\nbibliography: refs.bib\n---\nAs [@smith2020] shows.\n");
+        let html = result.output.unwrap().html().unwrap().to_string();
+        assert!(html.contains("data-cites=\"smith2020\""), "{html}");
+        assert!(!html.contains("href=\"#ref-"), "{html}");
+    }
+
+    #[test]
+    fn link_citations_option_links_bracketed_and_narrative_citations() {
+        let result = render(
+            "---\nbibliography: refs.bib\nlink-citations: true\n---\n[@smith2020; @jones2021] and @smith2020 wrote.\n",
+        );
+        let html = result.output.unwrap().html().unwrap().to_string();
+        assert!(html.contains("href=\"#ref-smith2020\""), "{html}");
+        assert!(html.contains("href=\"#ref-jones2021\""), "{html}");
+        assert!(html.contains("role=\"doc-biblioref\""), "{html}");
+        assert_eq!(html.matches("href=\"#ref-smith2020\"").count(), 2, "{html}");
+    }
+
+    #[test]
+    fn quarto_links_citations_by_default_and_the_option_turns_it_off() {
+        let linked = render_as(
+            "paper/main.qmd",
+            "---\nbibliography: refs.bib\n---\n[@smith2020]\n",
+        );
+        let html = linked.output.unwrap().html().unwrap().to_string();
+        assert!(html.contains("href=\"#ref-smith2020\""), "{html}");
+
+        let unlinked = render_as(
+            "paper/main.qmd",
+            "---\nbibliography: refs.bib\nlink-citations: false\n---\n[@smith2020]\n",
+        );
+        let html = unlinked.output.unwrap().html().unwrap().to_string();
+        assert!(!html.contains("href=\"#ref-"), "{html}");
+    }
+
+    #[test]
+    fn prefix_text_stays_outside_the_citation_link() {
+        let result =
+            render("---\nbibliography: refs.bib\nlink-citations: true\n---\n[see @smith2020]\n");
+        let html = result.output.unwrap().html().unwrap().to_string();
+        assert!(html.contains("see <a href=\"#ref-smith2020\""), "{html}");
     }
 
     #[test]
@@ -836,7 +918,10 @@ mod tests {
             "---\nbibliography: refs.bib\n---\n[see @smith2020, pp. 3–4; also @jones2021, p. 5; compare @brown, p. 9]\n",
         );
         let html = result.output.unwrap().html().unwrap().to_string();
-        assert!(html.contains("<span class=\"citation\">("), "{html}");
+        assert!(
+            html.contains("<span class=\"citation\" data-cites=\"smith2020 jones2021 brown\">("),
+            "{html}"
+        );
         assert!(html.contains("see"), "{html}");
         assert!(html.contains("also"), "{html}");
         assert!(html.contains("compare"), "{html}");
