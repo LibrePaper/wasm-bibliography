@@ -72,15 +72,14 @@ pub fn compile_prepared(
     if let Some(warning) = warning {
         diagnostics.push(warning);
     }
-    // Quarto links citations to their entries in HTML by default; Pandoc does not.
-    let link = match front_matter_value(source, "link-citations")
-        .map(|value| value.to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("true" | "yes") => true,
-        Some("false" | "no") => false,
-        _ => main.ends_with(".qmd"),
-    };
+    // Citations link to their entries by default in every format, so the reader
+    // can jump to and preview them. `link-citations: false` turns it off.
+    let link = !matches!(
+        front_matter_value(source, "link-citations")
+            .map(|value| value.to_ascii_lowercase())
+            .as_deref(),
+        Some("false" | "no")
+    );
     let arena = Arena::new();
     let root = parse_document(&arena, source, &options());
     let occurrences: Vec<_> = root
@@ -480,7 +479,7 @@ fn replace_match(
             html.push_str(&page::escape(key));
         }
     }
-    let cites: Vec<&str> = known.iter().map(|part| part.key.as_str()).collect();
+    let cites: Vec<&str> = matched.parts.iter().map(|part| part.key.as_str()).collect();
     let cites = if cites.is_empty() {
         String::new()
     } else {
@@ -813,11 +812,30 @@ mod tests {
     }
 
     #[test]
-    fn citations_are_tagged_with_their_keys_and_not_linked_by_default() {
+    fn citations_are_tagged_with_their_keys_and_linked_by_default() {
         let result = render("---\nbibliography: refs.bib\n---\nAs [@smith2020] shows.\n");
         let html = result.output.unwrap().html().unwrap().to_string();
         assert!(html.contains("data-cites=\"smith2020\""), "{html}");
+        assert!(html.contains("href=\"#ref-smith2020\""), "{html}");
+    }
+
+    #[test]
+    fn link_citations_false_leaves_citations_unlinked() {
+        let result = render(
+            "---\nbibliography: refs.bib\nlink-citations: false\n---\nAs [@smith2020] shows.\n",
+        );
+        let html = result.output.unwrap().html().unwrap().to_string();
+        assert!(html.contains("data-cites=\"smith2020\""), "{html}");
         assert!(!html.contains("href=\"#ref-"), "{html}");
+    }
+
+    #[test]
+    fn data_cites_lists_missing_keys_without_linking_them() {
+        let result = render("---\nbibliography: refs.bib\n---\n[@smith2020; @missing]\n");
+        let html = result.output.unwrap().html().unwrap().to_string();
+        assert!(html.contains("data-cites=\"smith2020 missing\""), "{html}");
+        assert!(html.contains("href=\"#ref-smith2020\""), "{html}");
+        assert!(!html.contains("href=\"#ref-missing\""), "{html}");
     }
 
     #[test]
