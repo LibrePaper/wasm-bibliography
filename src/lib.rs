@@ -24,5 +24,8 @@ pub mod bib;
 #[cfg(feature = "citations")]
 pub mod citations;
 
+#[cfg(feature = "citations")]
+pub mod provenance;
+
 #[cfg(all(target_arch = "wasm32", feature = "exports"))]
 mod abi;
