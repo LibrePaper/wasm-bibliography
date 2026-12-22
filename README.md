@@ -34,12 +34,13 @@ make test
 ## The interface
 
 The sixteen exports every LibrePaper renderer answers — see
-[`wasm-helpers`](https://github.com/LibrePaper/wasm-helpers) — plus one of this
+[`wasm-helpers`](https://github.com/LibrePaper/wasm-helpers) — plus two of this
 crate's own:
 
 | Export | What it does |
 | --- | --- |
 | `bibliography(request)` | takes `{main, format, source, texts}` as JSON, returns `{entries, diagnostics}` — the parsed library, with each entry's key, authors, year, title, container, DOI, URL and where it was found |
+| `provenance_probe(request)` | takes `{main, texts, title, capture}` as JSON, returns `{html, emissions}`: the page `compile` gives, and for each piece of its text the file and UTF-8 byte range it came from. For editing the source through the page. Only in `citations.wasm` |
 
 `bibliography` is not a compile: it leaves no diagnostics behind, rather than
 the previous call's.
